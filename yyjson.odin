@@ -1,7 +1,33 @@
+/*==============================================================================
+ Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+ *============================================================================*/
+
+/**
+ @file yyjson.h
+ @date 2019-03-09
+ @author YaoYuan
+ */
 package yyjson
 
 import "core:c"
-
 import "core:c/libc"
 
 when ODIN_OS == .Windows {
@@ -178,6 +204,9 @@ Write_Flag :: enum c.uint32_t {
 	/** Adds a newline character `\n` at the end of the JSON.
 	    This can be helpful for text editors or NDJSON. */
 	NEWLINE_AT_END        = 7,
+	/** Use lowercase hex digits in `uXXXX` escape sequences instead of the default
+	    uppercase. Only effective when `ESCAPE_UNICODE` is also set. */
+	LOWERCASE_HEX         = 8,
 	/** Write floating-point numbers using single-precision (float).
 	    This casts `double` to `float` before serialization.
 	    This will produce shorter output, but may lose some precision.
@@ -205,6 +234,8 @@ Write_Code :: enum c.uint32_t {
 	ERROR_FILE_WRITE         = 6,
 	/** Invalid unicode in string. */
 	ERROR_INVALID_STRING     = 7,
+	/** Nesting depth limit exceeded. */
+	ERROR_DEPTH              = 8,
 }
 
 // Hand-written enum for yyjson_type, as it's defined as #define constants in C
@@ -261,16 +292,16 @@ YYJSON_U64_TO_F64_NO_IMPL :: 0
 YYJSON_VERSION_MAJOR :: 0
 
 /** The minor version of yyjson. */
-YYJSON_VERSION_MINOR :: 12
+YYJSON_VERSION_MINOR :: 13
 
 /** The patch version of yyjson. */
 YYJSON_VERSION_PATCH :: 0
 
 /** The version of yyjson in hex: `(major << 16) | (minor << 8) | (patch)`. */
-YYJSON_VERSION_HEX :: 0x000C00
+YYJSON_VERSION_HEX :: 0x000D00
 
 /** The version string of yyjson. */
-YYJSON_VERSION_STRING :: "0.12.0"
+YYJSON_VERSION_STRING :: "0.13.0"
 
 /** Padding size for JSON reader. */
 YYJSON_PADDING_SIZE :: 4
@@ -539,7 +570,7 @@ Doc :: struct {
 	/** The total number of bytes read when parsing JSON (nonzero). */
 	dat_read: c.size_t,
 
-	/** The total number of value read when parsing JSON (nonzero). */
+	/** The total number of values read when parsing JSON (nonzero). */
 	val_read: c.size_t,
 
 	/** The string pool used by JSON values (nullable). */
@@ -548,7 +579,7 @@ Doc :: struct {
 
 /**
 Mutable JSON value, 24 bytes.
-The 'tag' and 'uni' field is same as immutable value.
+The 'tag' and 'uni' fields are the same as immutable value.
 The 'next' field links all elements inside the container to be a cycle.
 */
 Mut_Val :: struct {
@@ -578,7 +609,7 @@ Str_Pool :: struct {
 
 /**
 A memory chunk in value memory pool.
-`sizeof(yyjson_val_chunk)` should not larger than `sizeof(yyjson_mut_val)`.
+`sizeof(yyjson_val_chunk)` should not be larger than `sizeof(yyjson_mut_val)`.
 */
 Val_Chunk :: struct {
 	next:       ^Val_Chunk, /* next chunk linked list */
@@ -618,19 +649,19 @@ foreign lib {
 	calculated.
 
 	This is not a general-purpose allocator. It is designed to handle a single JSON
-	data at a time. If it is used for overly complex memory tasks, such as parsing
-	multiple JSON documents using the same allocator but releasing only a few of
-	them, it may cause memory fragmentation, resulting in performance degradation
-	and memory waste.
+	document at a time. If it is used for overly complex memory tasks, such as
+	parsing multiple JSON documents using the same allocator but releasing only a
+	few of them, it may cause memory fragmentation, resulting in performance
+	degradation and memory waste.
 
 	@param alc The allocator to be initialized.
-	If this parameter is NULL, the function will fail and return false.
+	If `alc` is NULL, returns false.
 	If `buf` or `size` is invalid, this will be set to an empty allocator.
 	@param buf The buffer memory for this allocator.
-	If this parameter is NULL, the function will fail and return false.
+	If `buf` is NULL, returns false.
 	@param size The size of `buf`, in bytes.
-	If this parameter is less than 8 words (32/64 bytes on 32/64-bit OS), the
-	function will fail and return false.
+	If `size` is less than 8 words (32/64 bytes on 32/64-bit OS),
+	returns false.
 	@return true if the `alc` has been successfully initialized.
 
 	@b Example
@@ -640,7 +671,7 @@ foreign lib {
 	yyjson_alc alc;
 	yyjson_alc_pool_init(&alc, buf, 1024);
 
-	const char *json = "{\"name\":\"Helvetica\",\"size\":16}"
+	const char *json = "{\"name\":\"Helvetica\",\"size\":16}";
 	yyjson_doc *doc = yyjson_read_opts(json, strlen(json), 0, &alc, NULL);
 	// the memory of `doc` is on the stack
 	@endcode
@@ -694,12 +725,12 @@ foreign lib {
 	2. The `alc` is thread-safe or NULL.
 
 	@param dat The JSON data (UTF-8 without BOM), null-terminator is not required.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `dat` is NULL, returns NULL.
 	The `dat` will not be modified without the flag `YYJSON_READ_INSITU`, so you
-	can pass a `const char *` string and case it to `char *` if you don't use
+	can pass a `const char *` string and cast it to `char *` if you don't use
 	the `YYJSON_READ_INSITU` flag.
 	@param len The length of JSON data in bytes.
-	If this parameter is 0, the function will fail and return NULL.
+	If `len` is 0, returns NULL.
 	@param flg The JSON read options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON reader.
@@ -720,7 +751,7 @@ foreign lib {
 
 	@param path The JSON file's path.
 	This should be a null-terminated string using the system's native encoding.
-	If this path is NULL or invalid, the function will fail and return NULL.
+	If `path` is NULL or invalid, returns NULL.
 	@param flg The JSON read options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON reader.
@@ -739,7 +770,7 @@ foreign lib {
 
 	@param fp The file pointer.
 	The data will be read from the current position of the FILE to the end.
-	If this fp is NULL or invalid, the function will fail and return NULL.
+	If `fp` is NULL or invalid, returns NULL.
 	@param flg The JSON read options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON reader.
@@ -759,15 +790,15 @@ foreign lib {
 	This function is thread-safe.
 
 	@param dat The JSON data (UTF-8 without BOM), null-terminator is not required.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `dat` is NULL, returns NULL.
 	@param len The length of JSON data in bytes.
-	If this parameter is 0, the function will fail and return NULL.
+	If `len` is 0, returns NULL.
 	@param flg The JSON read options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@return A new JSON document, or NULL if an error occurs.
 	When it's no longer needed, it should be freed with `yyjson_doc_free()`.
 	*/
-	read :: proc(dat: cstring, len: c.size_t, flg: Read_Flags) -> ^Doc ---
+	read :: proc(dat: cstring, len: c.size_t, flg: Read_Flags) -> ^Doc --- /* const string cannot be modified */
 
 	/**
 	Initialize state for incremental read.
@@ -781,9 +812,9 @@ foreign lib {
 	Flags for non-standard features (e.g. comments, trailing commas) are ignored.
 
 	@param buf The JSON data, null-terminator is not required.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `buf` is NULL, returns NULL.
 	@param buf_len The length of the JSON data in `buf`.
-	If use `YYJSON_READ_INSITU`, `buf_len` should not include the padding size.
+	If using `YYJSON_READ_INSITU`, buf_len should not include the padding size.
 	@param flg The JSON read options.
 	Multiple options can be combined with `|` operator.
 	@param alc The memory allocator used by JSON reader.
@@ -808,7 +839,7 @@ foreign lib {
 	@param state The state for incremental reading, created using
 	`yyjson_incr_new()`.
 	@param len The number of bytes of JSON data available to parse.
-	If this parameter is 0, the function will fail and return NULL.
+	If `len` is 0, returns NULL.
 	@param err A pointer to receive error information.
 	@return A new JSON document, or NULL if an error occurs.
 	When the document is no longer needed, it should be freed with
@@ -820,7 +851,7 @@ foreign lib {
 	incr_free :: proc(state: ^Incr_State) ---
 
 	/**
-	Returns the size of maximum memory usage to read a JSON data.
+	Returns the maximum memory usage to read a JSON document.
 
 	You may use this value to avoid malloc() or calloc() call inside the reader
 	to get better performance, or read multiple JSON with one piece of memory.
@@ -844,7 +875,7 @@ foreign lib {
 	yyjson_alc alc;
 	yyjson_alc_pool_init(&alc, buf, size);
 
-	// no more alloc() or realloc() call during reading
+	// no more malloc() or realloc() call during reading
 	doc = yyjson_read_opts(dat1, len1, 0, &alc, NULL);
 	yyjson_doc_free(doc);
 	doc = yyjson_read_opts(dat2, len2, 0, &alc, NULL);
@@ -864,9 +895,9 @@ foreign lib {
 	This function is thread-safe when data is not modified by other threads.
 
 	@param dat The JSON data (UTF-8 without BOM), null-terminator is required.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `dat` is NULL, returns NULL.
 	@param val The output value where result is stored.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns NULL.
 	The value will hold either UINT or SINT or REAL number;
 	@param flg The JSON read options.
 	Multiple options can be combined with `|` operator. 0 means no options.
@@ -891,7 +922,7 @@ foreign lib {
 	The `alc` is thread-safe or NULL.
 
 	@param doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -915,10 +946,10 @@ foreign lib {
 
 	@param path The JSON file's path.
 	This should be a null-terminated string using the system's native encoding.
-	If this path is NULL or invalid, the function will fail and return false.
-	If this file is not empty, the content will be discarded.
+	If `path` is NULL or invalid, returns false.
+	If the file is not empty, its content is discarded.
 	@param doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -936,9 +967,9 @@ foreign lib {
 
 	@param fp The file pointer.
 	The data will be written to the current position of the file.
-	If this fp is NULL or invalid, the function will fail and return false.
+	If `fp` is NULL or invalid, returns false.
 	@param doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -958,14 +989,14 @@ foreign lib {
 	final JSON size to allow temporary space. See `API.md` for details.
 
 	@param buf The output buffer.
-	If the buffer is NULL, the function will fail and return 0.
+	If `buf` is NULL, returns 0.
 	@param buf_len The buffer length.
-	If the buf_len is too small, the function will fail and return 0.
-	@param doc doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return 0.
-	@param flg flg The JSON write options.
+	If `buf_len` is too small, returns 0.
+	@param doc The JSON document.
+	If `doc` is NULL or has no root, returns 0.
+	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
-	@param err err A pointer to receive error information.
+	@param err A pointer to receive error information.
 	Pass NULL if you don't need error information.
 	@return The number of bytes written (excluding the null terminator),
 	or 0 on failure.
@@ -978,7 +1009,7 @@ foreign lib {
 	This function is thread-safe.
 
 	@param doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param len A pointer to receive output length in bytes (not including the
@@ -997,7 +1028,7 @@ foreign lib {
 	2. The `alc` is thread-safe or NULL.
 
 	@param doc The mutable JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1022,10 +1053,10 @@ foreign lib {
 
 	@param path The JSON file's path.
 	This should be a null-terminated string using the system's native encoding.
-	If this path is NULL or invalid, the function will fail and return false.
-	If this file is not empty, the content will be discarded.
+	If `path` is NULL or invalid, returns false.
+	If the file is not empty, its content is discarded.
 	@param doc The mutable JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1043,9 +1074,9 @@ foreign lib {
 
 	@param fp The file pointer.
 	The data will be written to the current position of the file.
-	If this fp is NULL or invalid, the function will fail and return false.
+	If `fp` is NULL or invalid, returns false.
 	@param doc The mutable JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1065,14 +1096,14 @@ foreign lib {
 	final JSON size to allow temporary space. See `API.md` for details.
 
 	@param buf The output buffer.
-	If the buffer is NULL, the function will fail and return 0.
+	If `buf` is NULL, returns 0.
 	@param buf_len The buffer length.
-	If the buf_len is too small, the function will fail and return 0.
-	@param doc doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return 0.
-	@param flg flg The JSON write options.
+	If `buf_len` is too small, returns 0.
+	@param doc The JSON document.
+	If `doc` is NULL or has no root, returns 0.
+	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
-	@param err err A pointer to receive error information.
+	@param err A pointer to receive error information.
 	Pass NULL if you don't need error information.
 	@return The number of bytes written (excluding the null terminator),
 	or 0 on failure.
@@ -1086,7 +1117,7 @@ foreign lib {
 	The `doc` is not modified by other threads.
 
 	@param doc The JSON document.
-	If this doc is NULL or has no root, the function will fail and return false.
+	If `doc` is NULL or has no root, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param len A pointer to receive output length in bytes (not including the
@@ -1104,7 +1135,7 @@ foreign lib {
 	The `alc` is thread-safe or NULL.
 
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1128,10 +1159,10 @@ foreign lib {
 
 	@param path The JSON file's path.
 	This should be a null-terminated string using the system's native encoding.
-	If this path is NULL or invalid, the function will fail and return false.
-	If this file is not empty, the content will be discarded.
+	If `path` is NULL or invalid, returns false.
+	If the file is not empty, its content is discarded.
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1149,9 +1180,9 @@ foreign lib {
 
 	@param fp The file pointer.
 	The data will be written to the current position of the file.
-	If this path is NULL or invalid, the function will fail and return false.
+	If `fp` is NULL or invalid, returns false.
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1171,14 +1202,14 @@ foreign lib {
 	final JSON size to allow temporary space. See `API.md` for details.
 
 	@param buf The output buffer.
-	If the buffer is NULL, the function will fail and return 0.
+	If `buf` is NULL, returns 0.
 	@param buf_len The buffer length.
-	If the buf_len is too small, the function will fail and return 0.
+	If `buf_len` is too small, returns 0.
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
-	@param flg flg The JSON write options.
+	If `val` is NULL, returns 0.
+	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
-	@param err err A pointer to receive error information.
+	@param err A pointer to receive error information.
 	Pass NULL if you don't need error information.
 	@return The number of bytes written (excluding the null terminator),
 	or 0 on failure.
@@ -1191,7 +1222,7 @@ foreign lib {
 	This function is thread-safe.
 
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param len A pointer to receive output length in bytes (not including the
@@ -1210,7 +1241,7 @@ foreign lib {
 	2. The `alc` is thread-safe or NULL.
 
 	@param val The mutable JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1219,7 +1250,7 @@ foreign lib {
 	null-terminator). Pass NULL if you don't need length information.
 	@param err A pointer to receive error information.
 	Pass NULL if you don't need error information.
-	@return  A new JSON string, or NULL if an error occurs.
+	@return A new JSON string, or NULL if an error occurs.
 	This string is encoded as UTF-8 with a null-terminator.
 	When it's no longer needed, it should be freed with free() or alc->free().
 	*/
@@ -1235,10 +1266,10 @@ foreign lib {
 
 	@param path The JSON file's path.
 	This should be a null-terminated string using the system's native encoding.
-	If this path is NULL or invalid, the function will fail and return false.
-	If this file is not empty, the content will be discarded.
+	If `path` is NULL or invalid, returns false.
+	If the file is not empty, its content is discarded.
 	@param val The mutable JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1252,13 +1283,13 @@ foreign lib {
 	mut_val_write_file :: proc(path: cstring, val: ^Mut_Val, flg: Write_Flags, alc: ^Alc = nil, err: ^Write_Err = nil) -> bool ---
 
 	/**
-	Write a value to JSON file with options.
+	Write a value to file pointer with options.
 
 	@param fp The file pointer.
 	The data will be written to the current position of the file.
-	If this path is NULL or invalid, the function will fail and return false.
+	If `fp` is NULL or invalid, returns false.
 	@param val The mutable JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns false.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param alc The memory allocator used by JSON writer.
@@ -1278,14 +1309,14 @@ foreign lib {
 	final JSON size to allow temporary space. See `API.md` for details.
 
 	@param buf The output buffer.
-	If the buffer is NULL, the function will fail and return 0.
+	If `buf` is NULL, returns 0.
 	@param buf_len The buffer length.
-	If the buf_len is too small, the function will fail and return 0.
+	If `buf_len` is too small, returns 0.
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
-	@param flg flg The JSON write options.
+	If `val` is NULL, returns 0.
+	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
-	@param err err A pointer to receive error information.
+	@param err A pointer to receive error information.
 	Pass NULL if you don't need error information.
 	@return The number of bytes written (excluding the null terminator),
 	or 0 on failure.
@@ -1299,7 +1330,7 @@ foreign lib {
 	The `val` is not modified by other threads.
 
 	@param val The JSON root value.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `val` is NULL, returns NULL.
 	@param flg The JSON write options.
 	Multiple options can be combined with `|` operator. 0 means no options.
 	@param len A pointer to receive output length in bytes (not including the
@@ -1314,9 +1345,9 @@ foreign lib {
 	Write a JSON number.
 
 	@param val A JSON number value to be converted to a string.
-	If this parameter is invalid, the function will fail and return NULL.
+	If `val` is invalid, returns NULL.
 	@param buf A buffer to store the resulting null-terminated string.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `buf` is NULL, returns NULL.
 	For integer values, the buffer must be at least 21 bytes.
 	For floating-point values, the buffer must be at least 40 bytes.
 	@return On success, returns a pointer to the character after the last
@@ -1435,15 +1466,15 @@ foreign lib {
 	Returns false if `val` is NULL or type is not bool. */
 	get_bool :: proc(val: ^Val) -> bool ---
 
-	/** Returns the content and cast to uint64_t.
+	/** Returns the content cast to uint64_t.
 	Returns 0 if `val` is NULL or type is not integer(sint/uint). */
 	get_uint :: proc(val: ^Val) -> u64 ---
 
-	/** Returns the content and cast to int64_t.
+	/** Returns the content cast to int64_t.
 	Returns 0 if `val` is NULL or type is not integer(sint/uint). */
 	get_sint :: proc(val: ^Val) -> i64 ---
 
-	/** Returns the content and cast to int.
+	/** Returns the content cast to int (may overflow).
 	Returns 0 if `val` is NULL or type is not integer(sint/uint). */
 	get_int :: proc(val: ^Val) -> i32 ---
 
@@ -1451,7 +1482,7 @@ foreign lib {
 	Returns 0.0 if `val` is NULL or type is not real(double). */
 	get_real :: proc(val: ^Val) -> f64 ---
 
-	/** Returns the content and typecast to `double` if the value is number.
+	/** Returns the content cast to `double` if the value is a number.
 	Returns 0.0 if `val` is NULL or type is not number(uint/sint/real). */
 	get_num :: proc(val: ^Val) -> f64 ---
 
@@ -1459,97 +1490,98 @@ foreign lib {
 	Returns NULL if `val` is NULL or type is not string. */
 	get_str :: proc(val: ^Val) -> cstring ---
 
-	/** Returns the content length (string length, array size, object size.
-	Returns 0 if `val` is NULL or type is not string/array/object. */
+	/** Returns the content length for raw/string/array/object values.
+	Returns 0 if `val` is NULL.
+	The return value is unspecified for other types. */
 	get_len :: proc(val: ^Val) -> c.size_t ---
 
-	/** Returns whether the JSON value is equals to a string.
-	Returns false if input is NULL or type is not string. */
+	/** Returns whether the JSON value is equal to a string.
+	Returns false if `val` is NULL or type is not string. */
 	equals_str :: proc(val: ^Val, str: cstring) -> bool ---
 
-	/** Returns whether the JSON value is equals to a string.
+	/** Returns whether the JSON value is equal to a string.
 	The `str` should be a UTF-8 string, null-terminator is not required.
-	Returns false if input is NULL or type is not string. */
+	Returns false if `val` is NULL or type is not string. */
 	equals_strn :: proc(val: ^Val, str: cstring, len: c.size_t) -> bool ---
 
 	/** Returns whether two JSON values are equal (deep compare).
-	Returns false if input is NULL.
+	Returns false if `lhs` or `rhs` is NULL.
 	@note the result may be inaccurate if object has duplicate keys.
 	@warning This function is recursive and may cause a stack overflow
 	if the object level is too deep. */
 	equals :: proc(lhs: ^Val, rhs: ^Val) -> bool ---
 
 	/** Set the value to raw.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_raw :: proc(val: ^Val, raw: cstring, len: c.size_t) -> bool ---
 
 	/** Set the value to null.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_null :: proc(val: ^Val) -> bool ---
 
 	/** Set the value to bool.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_bool :: proc(val: ^Val, num: bool) -> bool ---
 
 	/** Set the value to uint.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_uint :: proc(val: ^Val, num: u64) -> bool ---
 
 	/** Set the value to sint.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_sint :: proc(val: ^Val, num: i64) -> bool ---
 
 	/** Set the value to int.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_int :: proc(val: ^Val, num: i64) -> bool ---
 
 	/** Set the value to float.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_float :: proc(val: ^Val, num: f32) -> bool ---
 
 	/** Set the value to double.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_double :: proc(val: ^Val, num: f64) -> bool ---
 
 	/** Set the value to real.
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_real :: proc(val: ^Val, num: f64) -> bool ---
 
 	/** Set the floating-point number's output format to fixed-point notation.
-	Returns false if input is NULL or `val` is not real type.
+	Returns false if `val` is NULL or is not real type.
 	@see YYJSON_WRITE_FP_TO_FIXED flag.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_fp_to_fixed :: proc(val: ^Val, prec: i32) -> bool ---
 
 	/** Set the floating-point number's output format to single-precision.
-	Returns false if input is NULL or `val` is not real type.
+	Returns false if `val` is NULL or is not real type.
 	@see YYJSON_WRITE_FP_TO_FLOAT flag.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_fp_to_float :: proc(val: ^Val, flt: bool) -> bool ---
 
 	/** Set the value to string (null-terminated).
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_str :: proc(val: ^Val, str: cstring) -> bool ---
 
 	/** Set the value to string (with length).
-	Returns false if input is NULL or `val` is object or array.
+	Returns false if `val` is NULL or is object or array.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_strn :: proc(val: ^Val, str: cstring, len: c.size_t) -> bool ---
 
 	/** Marks this string as not needing to be escaped during JSON writing.
 	This can be used to avoid the overhead of escaping if the string contains
 	only characters that do not require escaping.
-	Returns false if input is NULL or `val` is not string.
+	Returns false if `val` is NULL or is not string.
 	@see YYJSON_SUBTYPE_NOESC subtype.
 	@warning This will modify the `immutable` value, use with caution. */
 	set_str_noesc :: proc(val: ^Val, noesc: bool) -> bool ---
@@ -1578,9 +1610,9 @@ foreign lib {
 	Initialize an iterator for this array.
 
 	@param arr The array to be iterated over.
-	If this parameter is NULL or not an array, `iter` will be set to empty.
+	If `arr` is NULL or not an array, `iter` is cleared.
 	@param iter The iterator to be initialized.
-	If this parameter is NULL, the function will fail and return false.
+	If `iter` is NULL, returns false.
 	@return true if the `iter` has been successfully initialized.
 
 	@note The iterator does not need to be destroyed.
@@ -1588,10 +1620,10 @@ foreign lib {
 	arr_iter_init :: proc(arr: ^Val, iter: ^Arr_Iter) -> bool ---
 
 	/**
-	Create an iterator with an array , same as `yyjson_arr_iter_init()`.
+	Create an iterator with an array, same as `yyjson_arr_iter_init()`.
 
 	@param arr The array to be iterated over.
-	If this parameter is NULL or not an array, an empty iterator will returned.
+	If `arr` is NULL or not an array, returns an empty iterator.
 	@return A new iterator for the array.
 
 	@note The iterator does not need to be destroyed.
@@ -1600,13 +1632,13 @@ foreign lib {
 
 	/**
 	Returns whether the iteration has more elements.
-	If `iter` is NULL, this function will return false.
+	If `iter` is NULL, returns false.
 	*/
 	arr_iter_has_next :: proc(iter: ^Arr_Iter) -> bool ---
 
 	/**
 	Returns the next element in the iteration, or NULL on end.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	arr_iter_next :: proc(iter: ^Arr_Iter) -> ^Val ---
 
@@ -1637,9 +1669,9 @@ foreign lib {
 	Initialize an iterator for this object.
 
 	@param obj The object to be iterated over.
-	If this parameter is NULL or not an object, `iter` will be set to empty.
+	If `obj` is NULL or not an object, `iter` is cleared.
 	@param iter The iterator to be initialized.
-	If this parameter is NULL, the function will fail and return false.
+	If `iter` is NULL, returns false.
 	@return true if the `iter` has been successfully initialized.
 
 	@note The iterator does not need to be destroyed.
@@ -1650,7 +1682,7 @@ foreign lib {
 	Create an iterator with an object, same as `yyjson_obj_iter_init()`.
 
 	@param obj The object to be iterated over.
-	If this parameter is NULL or not an object, an empty iterator will returned.
+	If `obj` is NULL or not an object, returns an empty iterator.
 	@return A new iterator for the object.
 
 	@note The iterator does not need to be destroyed.
@@ -1659,19 +1691,19 @@ foreign lib {
 
 	/**
 	Returns whether the iteration has more elements.
-	If `iter` is NULL, this function will return false.
+	If `iter` is NULL, returns false.
 	*/
 	obj_iter_has_next :: proc(iter: ^Obj_Iter) -> bool ---
 
 	/**
 	Returns the next key in the iteration, or NULL on end.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	obj_iter_next :: proc(iter: ^Obj_Iter) -> ^Val ---
 
 	/**
 	Returns the value for key inside the iteration.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	obj_iter_get_val :: proc(key: ^Val) -> ^Val ---
 
@@ -1687,7 +1719,7 @@ foreign lib {
 	@param iter The object iterator, should not be NULL.
 	@param key The key, should be a UTF-8 string with null-terminator.
 	@return The value to which the specified key is mapped.
-	NULL if this object contains no mapping for the key or input is invalid.
+	NULL if the key is not found or arguments are invalid.
 
 	@warning This function takes a linear search time if the key is not nearby.
 	*/
@@ -1704,9 +1736,9 @@ foreign lib {
 
 	@param iter The object iterator, should not be NULL.
 	@param key The key, should be a UTF-8 string, null-terminator is not required.
-	@param key_len The the length of `key`, in bytes.
+	@param key_len The length of `key`, in bytes.
 	@return The value to which the specified key is mapped.
-	NULL if this object contains no mapping for the key or input is invalid.
+	NULL if the key is not found or arguments are invalid.
 
 	@warning This function takes a linear search time if the key is not nearby.
 	*/
@@ -1773,13 +1805,13 @@ foreign lib {
 
 	/** Copies and returns a new mutable value from input, returns NULL on error.
 	This makes a `deep-copy` on the immutable value.
-	The memory was managed by mutable document.
+	The memory is managed by the mutable document.
 	@note `imut_val` -> `mut_val`. */
 	val_mut_copy :: proc(doc: ^Mut_Doc, val: ^Val) -> ^Mut_Val ---
 
 	/** Copies and returns a new mutable value from input, returns NULL on error.
 	This makes a `deep-copy` on the mutable value.
-	The memory was managed by mutable document.
+	The memory is managed by the mutable document.
 	@note `mut_val` -> `mut_val`.
 	@warning This function is recursive and may cause a stack overflow
 	if the object level is too deep. */
@@ -1898,7 +1930,7 @@ foreign lib {
 	Returns 0.0 if `val` is NULL or type is not real(double). */
 	mut_get_real :: proc(val: ^Mut_Val) -> f64 ---
 
-	/** Returns the content and typecast to `double` if the value is number.
+	/** Returns the content cast to `double` if the value is a number.
 	Returns 0.0 if `val` is NULL or type is not number(uint/sint/real). */
 	mut_get_num :: proc(val: ^Mut_Val) -> f64 ---
 
@@ -1906,109 +1938,110 @@ foreign lib {
 	Returns NULL if `val` is NULL or type is not string. */
 	mut_get_str :: proc(val: ^Mut_Val) -> cstring ---
 
-	/** Returns the content length (string length, array size, object size.
-	Returns 0 if `val` is NULL or type is not string/array/object. */
+	/** Returns the content length for raw/string/array/object values.
+	Returns 0 if `val` is NULL.
+	The return value is unspecified for other types. */
 	mut_get_len :: proc(val: ^Mut_Val) -> c.size_t ---
 
-	/** Returns whether the JSON value is equals to a string.
+	/** Returns whether the JSON value is equal to a string.
 	The `str` should be a null-terminated UTF-8 string.
-	Returns false if input is NULL or type is not string. */
+	Returns false if `val` is NULL or type is not string. */
 	mut_equals_str :: proc(val: ^Mut_Val, str: cstring) -> bool ---
 
-	/** Returns whether the JSON value is equals to a string.
+	/** Returns whether the JSON value is equal to a string.
 	The `str` should be a UTF-8 string, null-terminator is not required.
-	Returns false if input is NULL or type is not string. */
+	Returns false if `val` is NULL or type is not string. */
 	mut_equals_strn :: proc(val: ^Mut_Val, str: cstring, len: c.size_t) -> bool ---
 
 	/** Returns whether two JSON values are equal (deep compare).
-	Returns false if input is NULL.
+	Returns false if `lhs` or `rhs` is NULL.
 	@note the result may be inaccurate if object has duplicate keys.
 	@warning This function is recursive and may cause a stack overflow
 	if the object level is too deep. */
 	mut_equals :: proc(lhs: ^Mut_Val, rhs: ^Mut_Val) -> bool ---
 
 	/** Set the value to raw.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_raw :: proc(val: ^Mut_Val, raw: cstring, len: c.size_t) -> bool ---
 
 	/** Set the value to null.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_null :: proc(val: ^Mut_Val) -> bool ---
 
 	/** Set the value to bool.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_bool :: proc(val: ^Mut_Val, num: bool) -> bool ---
 
 	/** Set the value to uint.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_uint :: proc(val: ^Mut_Val, num: u64) -> bool ---
 
 	/** Set the value to sint.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_sint :: proc(val: ^Mut_Val, num: i64) -> bool ---
 
 	/** Set the value to int.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_int :: proc(val: ^Mut_Val, num: i64) -> bool ---
 
 	/** Set the value to float.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_float :: proc(val: ^Mut_Val, num: f32) -> bool ---
 
 	/** Set the value to double.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_double :: proc(val: ^Mut_Val, num: f64) -> bool ---
 
 	/** Set the value to real.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_real :: proc(val: ^Mut_Val, num: f64) -> bool ---
 
 	/** Set the floating-point number's output format to fixed-point notation.
-	Returns false if input is NULL or `val` is not real type.
+	Returns false if `val` is NULL or is not real type.
 	@see YYJSON_WRITE_FP_TO_FIXED flag.
-	@warning This will modify the `immutable` value, use with caution. */
+	@warning This will modify the `mutable` value, use with caution. */
 	mut_set_fp_to_fixed :: proc(val: ^Mut_Val, prec: i32) -> bool ---
 
 	/** Set the floating-point number's output format to single-precision.
-	Returns false if input is NULL or `val` is not real type.
+	Returns false if `val` is NULL or is not real type.
 	@see YYJSON_WRITE_FP_TO_FLOAT flag.
-	@warning This will modify the `immutable` value, use with caution. */
+	@warning This will modify the `mutable` value, use with caution. */
 	mut_set_fp_to_float :: proc(val: ^Mut_Val, flt: bool) -> bool ---
 
 	/** Set the value to string (null-terminated).
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_str :: proc(val: ^Mut_Val, str: cstring) -> bool ---
 
 	/** Set the value to string (with length).
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_strn :: proc(val: ^Mut_Val, str: cstring, len: c.size_t) -> bool ---
 
 	/** Marks this string as not needing to be escaped during JSON writing.
 	This can be used to avoid the overhead of escaping if the string contains
 	only characters that do not require escaping.
-	Returns false if input is NULL or `val` is not string.
+	Returns false if `val` is NULL or is not string.
 	@see YYJSON_SUBTYPE_NOESC subtype.
-	@warning This will modify the `immutable` value, use with caution. */
+	@warning This will modify the `mutable` value, use with caution. */
 	mut_set_str_noesc :: proc(val: ^Mut_Val, noesc: bool) -> bool ---
 
 	/** Set the value to array.
-	Returns false if input is NULL.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_arr :: proc(val: ^Mut_Val) -> bool ---
 
-	/** Set the value to array.
-	Returns false if input is NULL.
+	/** Set the value to object.
+	Returns false if `val` is NULL.
 	@warning This function should not be used on an existing object or array. */
 	mut_set_obj :: proc(val: ^Mut_Val) -> bool ---
 
@@ -2109,9 +2142,9 @@ foreign lib {
 	Initialize an iterator for this array.
 
 	@param arr The array to be iterated over.
-	If this parameter is NULL or not an array, `iter` will be set to empty.
+	If `arr` is NULL or not an array, `iter` is cleared.
 	@param iter The iterator to be initialized.
-	If this parameter is NULL, the function will fail and return false.
+	If `iter` is NULL, returns false.
 	@return true if the `iter` has been successfully initialized.
 
 	@note The iterator does not need to be destroyed.
@@ -2119,10 +2152,10 @@ foreign lib {
 	mut_arr_iter_init :: proc(arr: ^Mut_Val, iter: ^Mut_Arr_Iter) -> bool ---
 
 	/**
-	Create an iterator with an array , same as `yyjson_mut_arr_iter_init()`.
+	Create an iterator with an array, same as `yyjson_mut_arr_iter_init()`.
 
 	@param arr The array to be iterated over.
-	If this parameter is NULL or not an array, an empty iterator will returned.
+	If `arr` is NULL or not an array, returns an empty iterator.
 	@return A new iterator for the array.
 
 	@note The iterator does not need to be destroyed.
@@ -2131,26 +2164,26 @@ foreign lib {
 
 	/**
 	Returns whether the iteration has more elements.
-	If `iter` is NULL, this function will return false.
+	If `iter` is NULL, returns false.
 	*/
 	mut_arr_iter_has_next :: proc(iter: ^Mut_Arr_Iter) -> bool ---
 
 	/**
 	Returns the next element in the iteration, or NULL on end.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	mut_arr_iter_next :: proc(iter: ^Mut_Arr_Iter) -> ^Mut_Val ---
 
 	/**
 	Removes and returns current element in the iteration.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	mut_arr_iter_remove :: proc(iter: ^Mut_Arr_Iter) -> ^Mut_Val ---
 
 	/**
 	Creates and returns an empty mutable array.
 	@param doc A mutable document, used for memory allocation only.
-	@return The new array. NULL if input is NULL or memory allocation failed.
+	@return The new array. NULL if `doc` is NULL or allocation fails.
 	*/
 	mut_arr :: proc(doc: ^Mut_Doc) -> ^Mut_Val ---
 
@@ -2158,10 +2191,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given boolean values.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of boolean values.
-	@param count The value count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The value count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2175,10 +2208,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given sint numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of sint numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2192,10 +2225,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given uint numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of uint numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2209,10 +2242,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given real numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of real numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2226,10 +2259,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given int8 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of int8 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2243,10 +2276,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given int16 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of int16 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2260,10 +2293,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given int32 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of int32 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2277,10 +2310,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given int64 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of int64 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2294,10 +2327,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given uint8 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of uint8 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2311,10 +2344,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given uint16 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of uint16 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2328,10 +2361,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given uint32 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of uint32 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2345,10 +2378,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given uint64 numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of uint64 numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2362,10 +2395,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given float numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of float numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2379,10 +2412,10 @@ foreign lib {
 	Creates and returns a new mutable array with the given double numbers.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of double numbers.
-	@param count The number count. If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	@param count The number count. If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2397,12 +2430,12 @@ foreign lib {
 	will not be copied.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of UTF-8 null-terminator strings.
-	If this array contains NULL, the function will fail and return NULL.
+	If `vals` contains NULL, returns NULL.
 	@param count The number of values in `vals`.
-	If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@warning The input strings are not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document. If these strings will be
@@ -2421,13 +2454,13 @@ foreign lib {
 	lengths, these strings will not be copied.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of UTF-8 strings, null-terminator is not required.
-	If this array contains NULL, the function will fail and return NULL.
+	If `vals` contains NULL, returns NULL.
 	@param lens A C array of string lengths, in bytes.
 	@param count The number of strings in `vals`.
-	If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@warning The input strings are not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document. If these strings will be
@@ -2447,12 +2480,12 @@ foreign lib {
 	will be copied.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of UTF-8 null-terminator strings.
-	If this array contains NULL, the function will fail and return NULL.
+	If `vals` contains NULL, returns NULL.
 	@param count The number of values in `vals`.
-	If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2467,13 +2500,13 @@ foreign lib {
 	lengths, these strings will be copied.
 
 	@param doc A mutable document, used for memory allocation only.
-	If this parameter is NULL, the function will fail and return NULL.
+	If `doc` is NULL, returns NULL.
 	@param vals A C array of UTF-8 strings, null-terminator is not required.
-	If this array contains NULL, the function will fail and return NULL.
+	If `vals` contains NULL, returns NULL.
 	@param lens A C array of string lengths, in bytes.
 	@param count The number of strings in `vals`.
-	If this value is 0, an empty array will return.
-	@return The new array. NULL if input is invalid or memory allocation failed.
+	If this value is 0, an empty array is returned.
+	@return The new array. NULL if arguments are invalid or allocation fails.
 
 	@b Example
 	@code
@@ -2491,7 +2524,7 @@ foreign lib {
 	@param val The value to be inserted. Returns false if it is NULL.
 	@param idx The index to which to insert the new value.
 	Returns false if the index is out of range.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	@warning This function takes a linear search time.
 	*/
 	mut_arr_insert :: proc(arr: ^Mut_Val, val: ^Mut_Val, idx: c.size_t) -> bool ---
@@ -2501,7 +2534,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param val The value to be inserted. Returns false if it is NULL.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_append :: proc(arr: ^Mut_Val, val: ^Mut_Val) -> bool ---
 
@@ -2559,7 +2592,7 @@ foreign lib {
 	Returns false if it is NULL or not an array.
 	@param idx The start index of the range (0 is the first).
 	@param len The number of items in the range (can be 0).
-	@return Whether successful.
+	@return Whether the operation was successful.
 	@warning This function takes a linear search time.
 	*/
 	mut_arr_remove_range :: proc(arr: ^Mut_Val, idx: c.size_t, len: c.size_t) -> bool ---
@@ -2568,7 +2601,7 @@ foreign lib {
 	Removes all values in this array.
 	@param arr The array from which all of the values are to be removed.
 	Returns false if it is NULL or not an array.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_clear :: proc(arr: ^Mut_Val) -> bool ---
 
@@ -2586,7 +2619,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param val The value to be inserted. Returns false if it is NULL.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_val :: proc(arr: ^Mut_Val, val: ^Mut_Val) -> bool ---
 
@@ -2595,7 +2628,7 @@ foreign lib {
 	@param doc The `doc` is only used for memory allocation.
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_null :: proc(doc: ^Mut_Doc, arr: ^Mut_Val) -> bool ---
 
@@ -2604,7 +2637,7 @@ foreign lib {
 	@param doc The `doc` is only used for memory allocation.
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_true :: proc(doc: ^Mut_Doc, arr: ^Mut_Val) -> bool ---
 
@@ -2613,7 +2646,7 @@ foreign lib {
 	@param doc The `doc` is only used for memory allocation.
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_false :: proc(doc: ^Mut_Doc, arr: ^Mut_Val) -> bool ---
 
@@ -2623,7 +2656,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param val The bool value to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_bool :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, val: bool) -> bool ---
 
@@ -2633,7 +2666,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param num The number to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_uint :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, num: u64) -> bool ---
 
@@ -2643,7 +2676,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param num The number to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_sint :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, num: i64) -> bool ---
 
@@ -2653,7 +2686,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param num The number to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_int :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, num: i64) -> bool ---
 
@@ -2663,7 +2696,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param num The number to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_float :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, num: f32) -> bool ---
 
@@ -2673,7 +2706,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param num The number to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_double :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, num: f64) -> bool ---
 
@@ -2683,7 +2716,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param num The number to be added.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_real :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, num: f64) -> bool ---
 
@@ -2693,7 +2726,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param str A null-terminated UTF-8 string.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	@warning The input string is not copied, you should keep this string unmodified
 	for the lifetime of this JSON document.
 	*/
@@ -2706,7 +2739,7 @@ foreign lib {
 	Returns false if it is NULL or not an array.
 	@param str A UTF-8 string, null-terminator is not required.
 	@param len The length of the string, in bytes.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	@warning The input string is not copied, you should keep this string unmodified
 	for the lifetime of this JSON document.
 	*/
@@ -2718,7 +2751,7 @@ foreign lib {
 	@param arr The array to which the value is to be inserted.
 	Returns false if it is NULL or not an array.
 	@param str A null-terminated UTF-8 string.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_strcpy :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, str: cstring) -> bool ---
 
@@ -2729,7 +2762,7 @@ foreign lib {
 	Returns false if it is NULL or not an array.
 	@param str A UTF-8 string, null-terminator is not required.
 	@param len The length of the string, in bytes.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_arr_add_strncpy :: proc(doc: ^Mut_Doc, arr: ^Mut_Val, str: cstring, len: c.size_t) -> bool ---
 
@@ -2778,9 +2811,9 @@ foreign lib {
 	Initialize an iterator for this object.
 
 	@param obj The object to be iterated over.
-	If this parameter is NULL or not an array, `iter` will be set to empty.
+	If `obj` is NULL or not an object, `iter` is cleared.
 	@param iter The iterator to be initialized.
-	If this parameter is NULL, the function will fail and return false.
+	If `iter` is NULL, returns false.
 	@return true if the `iter` has been successfully initialized.
 
 	@note The iterator does not need to be destroyed.
@@ -2788,10 +2821,10 @@ foreign lib {
 	mut_obj_iter_init :: proc(obj: ^Mut_Val, iter: ^Mut_Obj_Iter) -> bool ---
 
 	/**
-	Create an iterator with an object, same as `yyjson_obj_iter_init()`.
+	Create an iterator with an object, same as `yyjson_mut_obj_iter_init()`.
 
 	@param obj The object to be iterated over.
-	If this parameter is NULL or not an object, an empty iterator will returned.
+	If `obj` is NULL or not an object, returns an empty iterator.
 	@return A new iterator for the object.
 
 	@note The iterator does not need to be destroyed.
@@ -2800,25 +2833,25 @@ foreign lib {
 
 	/**
 	Returns whether the iteration has more elements.
-	If `iter` is NULL, this function will return false.
+	If `iter` is NULL, returns false.
 	*/
 	mut_obj_iter_has_next :: proc(iter: ^Mut_Obj_Iter) -> bool ---
 
 	/**
 	Returns the next key in the iteration, or NULL on end.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	mut_obj_iter_next :: proc(iter: ^Mut_Obj_Iter) -> ^Mut_Val ---
 
 	/**
 	Returns the value for key inside the iteration.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	mut_obj_iter_get_val :: proc(key: ^Mut_Val) -> ^Mut_Val ---
 
 	/**
 	Removes current key-value pair in the iteration, returns the removed value.
-	If `iter` is NULL, this function will return NULL.
+	If `iter` is NULL, returns NULL.
 	*/
 	mut_obj_iter_remove :: proc(iter: ^Mut_Obj_Iter) -> ^Mut_Val ---
 
@@ -2834,7 +2867,7 @@ foreign lib {
 	@param iter The object iterator, should not be NULL.
 	@param key The key, should be a UTF-8 string with null-terminator.
 	@return The value to which the specified key is mapped.
-	NULL if this object contains no mapping for the key or input is invalid.
+	NULL if the key is not found or arguments are invalid.
 
 	@warning This function takes a linear search time if the key is not nearby.
 	*/
@@ -2851,9 +2884,9 @@ foreign lib {
 
 	@param iter The object iterator, should not be NULL.
 	@param key The key, should be a UTF-8 string, null-terminator is not required.
-	@param key_len The the length of `key`, in bytes.
+	@param key_len The length of `key`, in bytes.
 	@return The value to which the specified key is mapped.
-	NULL if this object contains no mapping for the key or input is invalid.
+	NULL if the key is not found or arguments are invalid.
 
 	@warning This function takes a linear search time if the key is not nearby.
 	*/
@@ -2864,10 +2897,10 @@ foreign lib {
 
 	/**
 	Creates and returns a mutable object with keys and values, returns NULL on
-	error. The keys and values are not copied. The strings should be a
-	null-terminated UTF-8 string.
+	error. The keys and values are not copied. They should be null-terminated
+	UTF-8 strings.
 
-	@warning The input string is not copied, you should keep this string
+	@warning The input strings are not copied; you should keep them
 	unmodified for the lifetime of this JSON document.
 
 	@b Example
@@ -2881,10 +2914,10 @@ foreign lib {
 
 	/**
 	Creates and returns a mutable object with key-value pairs and pair count,
-	returns NULL on error. The keys and values are not copied. The strings should
-	be a null-terminated UTF-8 string.
+	returns NULL on error. The keys and values are not copied. They should be
+	null-terminated UTF-8 strings.
 
-	@warning The input string is not copied, you should keep this string
+	@warning The input strings are not copied; you should keep them
 	unmodified for the lifetime of this JSON document.
 
 	@b Example
@@ -2897,41 +2930,41 @@ foreign lib {
 
 	/**
 	Adds a key-value pair at the end of the object.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 	@param obj The object to which the new key-value pair is to be added.
 	@param key The key, should be a string which is created by `yyjson_mut_str()`,
 	`yyjson_mut_strn()`, `yyjson_mut_strcpy()` or `yyjson_mut_strncpy()`.
 	@param val The value to add to the object.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_obj_add :: proc(obj: ^Mut_Val, key: ^Mut_Val, val: ^Mut_Val) -> bool ---
 
 	/**
 	Sets a key-value pair at the end of the object.
-	This function may remove all key-value pairs for the given key before add.
+	This function may remove all key-value pairs for the given key before adding.
 	@param obj The object to which the new key-value pair is to be added.
 	@param key The key, should be a string which is created by `yyjson_mut_str()`,
 	`yyjson_mut_strn()`, `yyjson_mut_strcpy()` or `yyjson_mut_strncpy()`.
 	@param val The value to add to the object. If this value is null, the behavior
-	is same as `yyjson_mut_obj_remove()`.
-	@return Whether successful.
+	is the same as `yyjson_mut_obj_remove()`.
+	@return Whether the operation was successful.
 	*/
 	mut_obj_put :: proc(obj: ^Mut_Val, key: ^Mut_Val, val: ^Mut_Val) -> bool ---
 
 	/**
 	Inserts a key-value pair to the object at the given position.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 	@param obj The object to which the new key-value pair is to be added.
 	@param key The key, should be a string which is created by `yyjson_mut_str()`,
 	`yyjson_mut_strn()`, `yyjson_mut_strcpy()` or `yyjson_mut_strncpy()`.
 	@param val The value to add to the object.
 	@param idx The index to which to insert the new pair.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_obj_insert :: proc(obj: ^Mut_Val, key: ^Mut_Val, val: ^Mut_Val, idx: c.size_t) -> bool ---
 
 	/**
-	Removes all key-value pair from the object with given key.
+	Removes all key-value pairs from the object with the given key.
 	@param obj The object from which the key-value pair is to be removed.
 	@param key The key, should be a string value.
 	@return The first matched value, or NULL if no matched value.
@@ -2940,7 +2973,7 @@ foreign lib {
 	mut_obj_remove :: proc(obj: ^Mut_Val, key: ^Mut_Val) -> ^Mut_Val ---
 
 	/**
-	Removes all key-value pair from the object with given key.
+	Removes all key-value pairs from the object with the given key.
 	@param obj The object from which the key-value pair is to be removed.
 	@param key The key, should be a UTF-8 string with null-terminator.
 	@return The first matched value, or NULL if no matched value.
@@ -2949,7 +2982,7 @@ foreign lib {
 	mut_obj_remove_key :: proc(obj: ^Mut_Val, key: cstring) -> ^Mut_Val ---
 
 	/**
-	Removes all key-value pair from the object with given key.
+	Removes all key-value pairs from the object with the given key.
 	@param obj The object from which the key-value pair is to be removed.
 	@param key The key, should be a UTF-8 string, null-terminator is not required.
 	@param key_len The length of the key.
@@ -2961,17 +2994,17 @@ foreign lib {
 	/**
 	Removes all key-value pairs in this object.
 	@param obj The object from which all of the values are to be removed.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	*/
 	mut_obj_clear :: proc(obj: ^Mut_Val) -> bool ---
 
 	/**
 	Replaces value from the object with given key.
-	If the key is not exist, or the value is NULL, it will fail.
+	If the key does not exist, or the value is NULL, it will fail.
 	@param obj The object to which the value is to be replaced.
 	@param key The key, should be a string value.
 	@param val The value to replace into the object.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	@warning This function takes a linear search time.
 	*/
 	mut_obj_replace :: proc(obj: ^Mut_Val, key: ^Mut_Val, val: ^Mut_Val) -> bool ---
@@ -2982,14 +3015,14 @@ foreign lib {
 	`{"b":2,"c":3,"d":4,"a":1}`.
 	@param obj The object to be rotated.
 	@param idx Index (or times) to rotate.
-	@return Whether successful.
+	@return Whether the operation was successful.
 	@warning This function takes a linear search time.
 	*/
 	mut_obj_rotate :: proc(obj: ^Mut_Val, idx: c.size_t) -> bool ---
 
 	/** Adds a `null` value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -2997,7 +3030,7 @@ foreign lib {
 
 	/** Adds a `true` value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3005,7 +3038,7 @@ foreign lib {
 
 	/** Adds a `false` value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3013,7 +3046,7 @@ foreign lib {
 
 	/** Adds a bool value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3021,7 +3054,7 @@ foreign lib {
 
 	/** Adds an unsigned integer value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3029,7 +3062,7 @@ foreign lib {
 
 	/** Adds a signed integer value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3037,7 +3070,7 @@ foreign lib {
 
 	/** Adds an int value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3045,7 +3078,7 @@ foreign lib {
 
 	/** Adds a float value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3053,7 +3086,7 @@ foreign lib {
 
 	/** Adds a double value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3061,7 +3094,7 @@ foreign lib {
 
 	/** Adds a real value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3069,7 +3102,7 @@ foreign lib {
 
 	/** Adds a string value at the end of the object.
 	The `key` and `val` should be null-terminated UTF-8 strings.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key/value strings are not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document. */
@@ -3079,7 +3112,7 @@ foreign lib {
 	The `key` should be a null-terminated UTF-8 string.
 	The `val` should be a UTF-8 string, null-terminator is not required.
 	The `len` should be the length of the `val`, in bytes.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key/value strings are not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document. */
@@ -3088,7 +3121,7 @@ foreign lib {
 	/** Adds a string value at the end of the object.
 	The `key` and `val` should be null-terminated UTF-8 strings.
 	The value string is copied.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3098,7 +3131,7 @@ foreign lib {
 	The `key` should be a null-terminated UTF-8 string.
 	The `val` should be a UTF-8 string, null-terminator is not required.
 	The `len` should be the length of the `val`, in bytes.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key strings are not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document. */
@@ -3107,7 +3140,7 @@ foreign lib {
 	/**
 	Creates and adds a new array to the target object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document.
@@ -3118,7 +3151,7 @@ foreign lib {
 	/**
 	Creates and adds a new object to the target object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep these strings
 	unmodified for the lifetime of this JSON document.
@@ -3128,7 +3161,7 @@ foreign lib {
 
 	/** Adds a JSON value at the end of the object.
 	The `key` should be a null-terminated UTF-8 string.
-	This function allows duplicated key in one object.
+	This function allows duplicate keys in one object.
 
 	@warning The key string is not copied, you should keep the string
 	unmodified for the lifetime of this JSON document. */
@@ -3320,7 +3353,7 @@ foreign lib {
 	@param ptr The JSON pointer string (UTF-8, null-terminator is not required).
 	@param len The length of `ptr` in bytes.
 	@param new_val The value to be added.
-	@param create_parent Whether to create parent nodes if not exist.
+	@param create_parent Whether to create parent nodes if they do not exist.
 	@param ctx A pointer to store the result context, or NULL if not needed.
 	@param err A pointer to store the error information, or NULL if not needed.
 	@return true if JSON pointer is valid and new value is added, false otherwise.
@@ -3357,7 +3390,7 @@ foreign lib {
 	@param len The length of `ptr` in bytes.
 	@param doc Only used to create new values when needed.
 	@param new_val The value to be added.
-	@param create_parent Whether to create parent nodes if not exist.
+	@param create_parent Whether to create parent nodes if they do not exist.
 	@param ctx A pointer to store the result context, or NULL if not needed.
 	@param err A pointer to store the error information, or NULL if not needed.
 	@return true if JSON pointer is valid and new value is added, false otherwise.
@@ -3393,7 +3426,7 @@ foreign lib {
 	@param ptr The JSON pointer string (UTF-8, null-terminator is not required).
 	@param len The length of `ptr` in bytes.
 	@param new_val The value to be set, pass NULL to remove.
-	@param create_parent Whether to create parent nodes if not exist.
+	@param create_parent Whether to create parent nodes if they do not exist.
 	@param ctx A pointer to store the result context, or NULL if not needed.
 	@param err A pointer to store the error information, or NULL if not needed.
 	@return true if JSON pointer is valid and new value is set, false otherwise.
@@ -3433,7 +3466,7 @@ foreign lib {
 	@param len The length of `ptr` in bytes.
 	@param new_val The value to be set, pass NULL to remove.
 	@param doc Only used to create new values when needed.
-	@param create_parent Whether to create parent nodes if not exist.
+	@param create_parent Whether to create parent nodes if they do not exist.
 	@param ctx A pointer to store the result context, or NULL if not needed.
 	@param err A pointer to store the error information, or NULL if not needed.
 	@return true if JSON pointer is valid and new value is set, false otherwise.
@@ -3573,7 +3606,7 @@ foreign lib {
 	@param ctx The context from the `yyjson_mut_ptr_xxx()` calls.
 	@param val New value to be replaced.
 	@return true on success or false on fail.
-	@note If success, the old value will be returned via `ctx->old`.
+	@note On success, the old value will be returned via `ctx->old`.
 	*/
 	ptr_ctx_replace :: proc(ctx: ^Ptr_Ctx, val: ^Mut_Val) -> bool ---
 
@@ -3581,7 +3614,7 @@ foreign lib {
 	Remove value by JSON pointer context.
 	@param ctx The context from the `yyjson_mut_ptr_xxx()` calls.
 	@return true on success or false on fail.
-	@note If success, the old value will be returned via `ctx->old`.
+	@note On success, the old value will be returned via `ctx->old`.
 	*/
 	ptr_ctx_remove :: proc(ctx: ^Ptr_Ctx) -> bool ---
 
@@ -3634,95 +3667,163 @@ foreign lib {
 	earlier versions are uncertain.
 
 	@param str The C string.
-	@param len The returnd value from strlen(str).
+	@param len The returned value from strlen(str).
 	*/
+	@(link_name = "unsafe_yyjson_is_str_noesc")
 	unsafe_yyjson_is_str_noesc :: proc(str: cstring, len: c.size_t) -> bool ---
+	@(link_name = "unsafe_yyjson_u64_to_f64")
 	unsafe_yyjson_u64_to_f64 :: proc(num: u64) -> f64 ---
+	@(link_name = "unsafe_yyjson_get_type")
 	unsafe_yyjson_get_type :: proc(val: rawptr) -> Type ---
+	@(link_name = "unsafe_yyjson_get_subtype")
 	unsafe_yyjson_get_subtype :: proc(val: rawptr) -> Subtype ---
+	@(link_name = "unsafe_yyjson_get_tag")
 	unsafe_yyjson_get_tag :: proc(val: rawptr) -> u8 ---
+	@(link_name = "unsafe_yyjson_is_raw")
 	unsafe_yyjson_is_raw :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_null")
 	unsafe_yyjson_is_null :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_bool")
 	unsafe_yyjson_is_bool :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_num")
 	unsafe_yyjson_is_num :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_str")
 	unsafe_yyjson_is_str :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_arr")
 	unsafe_yyjson_is_arr :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_obj")
 	unsafe_yyjson_is_obj :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_ctn")
 	unsafe_yyjson_is_ctn :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_uint")
 	unsafe_yyjson_is_uint :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_sint")
 	unsafe_yyjson_is_sint :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_int")
 	unsafe_yyjson_is_int :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_real")
 	unsafe_yyjson_is_real :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_true")
 	unsafe_yyjson_is_true :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_is_false")
 	unsafe_yyjson_is_false :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_arr_is_flat")
 	unsafe_yyjson_arr_is_flat :: proc(val: ^Val) -> bool ---
+	@(link_name = "unsafe_yyjson_get_raw")
 	unsafe_yyjson_get_raw :: proc(val: rawptr) -> cstring ---
+	@(link_name = "unsafe_yyjson_get_bool")
 	unsafe_yyjson_get_bool :: proc(val: rawptr) -> bool ---
+	@(link_name = "unsafe_yyjson_get_uint")
 	unsafe_yyjson_get_uint :: proc(val: rawptr) -> u64 ---
+	@(link_name = "unsafe_yyjson_get_sint")
 	unsafe_yyjson_get_sint :: proc(val: rawptr) -> i64 ---
+	@(link_name = "unsafe_yyjson_get_int")
 	unsafe_yyjson_get_int :: proc(val: rawptr) -> i32 ---
+	@(link_name = "unsafe_yyjson_get_real")
 	unsafe_yyjson_get_real :: proc(val: rawptr) -> f64 ---
+	@(link_name = "unsafe_yyjson_get_num")
 	unsafe_yyjson_get_num :: proc(val: rawptr) -> f64 ---
+	@(link_name = "unsafe_yyjson_get_str")
 	unsafe_yyjson_get_str :: proc(val: rawptr) -> cstring ---
+	@(link_name = "unsafe_yyjson_get_len")
 	unsafe_yyjson_get_len :: proc(val: rawptr) -> c.size_t ---
+	@(link_name = "unsafe_yyjson_get_first")
 	unsafe_yyjson_get_first :: proc(ctn: ^Val) -> ^Val ---
+	@(link_name = "unsafe_yyjson_get_next")
 	unsafe_yyjson_get_next :: proc(val: ^Val) -> ^Val ---
+	@(link_name = "unsafe_yyjson_equals_strn")
 	unsafe_yyjson_equals_strn :: proc(val: rawptr, str: cstring, len: c.size_t) -> bool ---
+	@(link_name = "unsafe_yyjson_equals_str")
 	unsafe_yyjson_equals_str :: proc(val: rawptr, str: cstring) -> bool ---
+	@(link_name = "unsafe_yyjson_set_type")
 	unsafe_yyjson_set_type :: proc(val: rawptr, type: Type, subtype: Subtype) ---
+	@(link_name = "unsafe_yyjson_set_len")
 	unsafe_yyjson_set_len :: proc(val: rawptr, len: c.size_t) ---
+	@(link_name = "unsafe_yyjson_set_tag")
 	unsafe_yyjson_set_tag :: proc(val: rawptr, type: Type, subtype: Subtype, len: c.size_t) ---
+	@(link_name = "unsafe_yyjson_inc_len")
 	unsafe_yyjson_inc_len :: proc(val: rawptr) ---
+	@(link_name = "unsafe_yyjson_set_raw")
 	unsafe_yyjson_set_raw :: proc(val: rawptr, raw: cstring, len: c.size_t) ---
+	@(link_name = "unsafe_yyjson_set_null")
 	unsafe_yyjson_set_null :: proc(val: rawptr) ---
+	@(link_name = "unsafe_yyjson_set_bool")
 	unsafe_yyjson_set_bool :: proc(val: rawptr, num: bool) ---
+	@(link_name = "unsafe_yyjson_set_uint")
 	unsafe_yyjson_set_uint :: proc(val: rawptr, num: u64) ---
+	@(link_name = "unsafe_yyjson_set_sint")
 	unsafe_yyjson_set_sint :: proc(val: rawptr, num: i64) ---
+	@(link_name = "unsafe_yyjson_set_fp_to_fixed")
 	unsafe_yyjson_set_fp_to_fixed :: proc(val: rawptr, prec: i32) ---
+	@(link_name = "unsafe_yyjson_set_fp_to_float")
 	unsafe_yyjson_set_fp_to_float :: proc(val: rawptr, flt: bool) ---
+	@(link_name = "unsafe_yyjson_set_float")
 	unsafe_yyjson_set_float :: proc(val: rawptr, num: f32) ---
+	@(link_name = "unsafe_yyjson_set_double")
 	unsafe_yyjson_set_double :: proc(val: rawptr, num: f64) ---
+	@(link_name = "unsafe_yyjson_set_real")
 	unsafe_yyjson_set_real :: proc(val: rawptr, num: f64) ---
+	@(link_name = "unsafe_yyjson_set_str_noesc")
 	unsafe_yyjson_set_str_noesc :: proc(val: rawptr, noesc: bool) ---
+	@(link_name = "unsafe_yyjson_set_strn")
 	unsafe_yyjson_set_strn :: proc(val: rawptr, str: cstring, len: c.size_t) ---
+	@(link_name = "unsafe_yyjson_set_str")
 	unsafe_yyjson_set_str :: proc(val: rawptr, str: cstring) ---
+	@(link_name = "unsafe_yyjson_set_arr")
 	unsafe_yyjson_set_arr :: proc(val: rawptr, size: c.size_t) ---
+	@(link_name = "unsafe_yyjson_set_obj")
 	unsafe_yyjson_set_obj :: proc(val: rawptr, size: c.size_t) ---
+	@(link_name = "unsafe_yyjson_equals")
 	unsafe_yyjson_equals :: proc(lhs: ^Val, rhs: ^Val) -> bool ---
 
 	/* Ensures the capacity to at least equal to the specified byte length. */
+	@(link_name = "unsafe_yyjson_str_pool_grow")
 	unsafe_yyjson_str_pool_grow :: proc(pool: ^Str_Pool, alc: ^Alc = nil, len: c.size_t) -> bool ---
 
 	/* Ensures the capacity to at least equal to the specified value count. */
+	@(link_name = "unsafe_yyjson_val_pool_grow")
 	unsafe_yyjson_val_pool_grow :: proc(pool: ^Val_Pool, alc: ^Alc = nil, count: c.size_t) -> bool ---
 
 	/* Allocate memory for string. */
+	@(link_name = "unsafe_yyjson_mut_str_alc")
 	unsafe_yyjson_mut_str_alc :: proc(doc: ^Mut_Doc, len: c.size_t) -> cstring ---
+	@(link_name = "unsafe_yyjson_mut_strncpy")
 	unsafe_yyjson_mut_strncpy :: proc(doc: ^Mut_Doc, str: cstring, len: c.size_t) -> cstring ---
+	@(link_name = "unsafe_yyjson_mut_val")
 	unsafe_yyjson_mut_val :: proc(doc: ^Mut_Doc, count: c.size_t) -> ^Mut_Val ---
+	@(link_name = "unsafe_yyjson_mut_equals")
 	unsafe_yyjson_mut_equals :: proc(lhs: ^Mut_Val, rhs: ^Mut_Val) -> bool ---
 
 	/*==============================================================================
 	* MARK: - Mutable JSON Object Modification API (Implementation)
 	*============================================================================*/
+	@(link_name = "unsafe_yyjson_mut_obj_add")
 	unsafe_yyjson_mut_obj_add :: proc(obj: ^Mut_Val, key: ^Mut_Val, val: ^Mut_Val, len: c.size_t) ---
+	@(link_name = "unsafe_yyjson_mut_obj_remove")
 	unsafe_yyjson_mut_obj_remove :: proc(obj: ^Mut_Val, key: cstring, key_len: c.size_t) -> ^Mut_Val ---
+	@(link_name = "unsafe_yyjson_mut_obj_replace")
 	unsafe_yyjson_mut_obj_replace :: proc(obj: ^Mut_Val, key: ^Mut_Val, val: ^Mut_Val) -> bool ---
+	@(link_name = "unsafe_yyjson_mut_obj_rotate")
 	unsafe_yyjson_mut_obj_rotate :: proc(obj: ^Mut_Val, idx: c.size_t) ---
 
 	/* require: val != NULL, *ptr == '/', len > 0 */
+	@(link_name = "unsafe_yyjson_ptr_getx")
 	unsafe_yyjson_ptr_getx :: proc(val: ^Val, ptr: cstring, len: c.size_t, err: ^Ptr_Err) -> ^Val ---
 
 	/* require: val != NULL, *ptr == '/', len > 0 */
+	@(link_name = "unsafe_yyjson_mut_ptr_getx")
 	unsafe_yyjson_mut_ptr_getx :: proc(val: ^Mut_Val, ptr: cstring, len: c.size_t, ctx: ^Ptr_Ctx, err: ^Ptr_Err) -> ^Mut_Val ---
 
 	/* require: val/new_val/doc != NULL, *ptr == '/', len > 0 */
+	@(link_name = "unsafe_yyjson_mut_ptr_putx")
 	unsafe_yyjson_mut_ptr_putx :: proc(val: ^Mut_Val, ptr: cstring, len: c.size_t, new_val: ^Mut_Val, doc: ^Mut_Doc, create_parent: bool, insert_new: bool, ctx: ^Ptr_Ctx, err: ^Ptr_Err) -> bool ---
 
 	/* require: val/err != NULL, *ptr == '/', len > 0 */
+	@(link_name = "unsafe_yyjson_mut_ptr_replacex")
 	unsafe_yyjson_mut_ptr_replacex :: proc(val: ^Mut_Val, ptr: cstring, len: c.size_t, new_val: ^Mut_Val, ctx: ^Ptr_Ctx, err: ^Ptr_Err) -> ^Mut_Val ---
 
 	/* require: val/err != NULL, *ptr == '/', len > 0 */
+	@(link_name = "unsafe_yyjson_mut_ptr_removex")
 	unsafe_yyjson_mut_ptr_removex :: proc(val: ^Mut_Val, ptr: cstring, len: c.size_t, ctx: ^Ptr_Ctx, err: ^Ptr_Err) -> ^Mut_Val ---
 
 	/**
@@ -3787,9 +3888,11 @@ foreign lib {
 	mut_get_pointern :: proc(val: ^Mut_Val, ptr: cstring, len: c.size_t) -> ^Mut_Val ---
 
 	/** @deprecated renamed to `yyjson_mut_ptr_getn` */
+	@(link_name = "unsafe_yyjson_get_pointer")
 	unsafe_yyjson_get_pointer :: proc(val: ^Val, ptr: cstring, len: c.size_t) -> ^Val ---
 
 	/** @deprecated renamed to `unsafe_yyjson_mut_ptr_getx` */
+	@(link_name = "unsafe_yyjson_mut_get_pointer")
 	unsafe_yyjson_mut_get_pointer :: proc(val: ^Mut_Val, ptr: cstring, len: c.size_t) -> ^Mut_Val ---
 }
 

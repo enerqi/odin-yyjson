@@ -1,5 +1,3 @@
-import "core:c/libc"
-
 when ODIN_OS == .Windows {
 	// yyjson.lib is shipped with these bindings, but can be rebuilt manually with ./src/build.bat
 	foreign import lib "lib/yyjson.lib"
@@ -165,6 +163,9 @@ Write_Flag :: enum c.uint32_t {
 	/** Adds a newline character `\n` at the end of the JSON.
 	    This can be helpful for text editors or NDJSON. */
 	NEWLINE_AT_END            = 7,
+	/** Use lowercase hex digits in `uXXXX` escape sequences instead of the default
+	    uppercase. Only effective when `ESCAPE_UNICODE` is also set. */
+	LOWERCASE_HEX             = 8,
 	/** Write floating-point numbers using single-precision (float).
 	    This casts `double` to `float` before serialization.
 	    This will produce shorter output, but may lose some precision.
@@ -192,6 +193,8 @@ Write_Code :: enum c.uint32_t {
 	ERROR_FILE_WRITE            = 6,
 	/** Invalid unicode in string. */
 	ERROR_INVALID_STRING        = 7,
+	/** Nesting depth limit exceeded. */
+	ERROR_DEPTH                 = 8,
 }
 
 // Hand-written enum for yyjson_type, as it's defined as #define constants in C

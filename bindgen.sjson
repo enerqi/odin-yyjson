@@ -303,6 +303,20 @@ remove = [
 	"YYJSON_RESERVED_BIT",
 	"YYJSON_TAG_MASK",
 	"YYJSON_TAG_BIT",
+
+	// compile-time configuration of the C library, meaningless to (and not settable from) Odin
+	"YYJSON_DISABLE_READER",
+	"YYJSON_DISABLE_WRITER",
+	"YYJSON_DISABLE_INCR_READER",
+	"YYJSON_DISABLE_FILE",
+	"YYJSON_DISABLE_UTILS",
+	"YYJSON_DISABLE_FAST_FP_CONV",
+	"YYJSON_DISABLE_NON_STANDARD",
+	"YYJSON_DISABLE_UTF8_VALIDATION",
+	"YYJSON_READER_DEPTH_LIMIT",
+	"YYJSON_WRITER_DEPTH_LIMIT",
+	"YYJSON_FREESTANDING",
+	"YYJSON_MSC_VER",
 ]
 
 // Inject a new type before another type. Use `rename_types` to just rename
